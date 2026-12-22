@@ -24,6 +24,7 @@ import org.springframework.stereotype.Service;
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.time.format.DateTimeFormatter;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Set;
@@ -216,19 +217,26 @@ public class ReservaService {
                     "La reserva no puede cancelarse porque está en estado: " + reserva.getEstadoReserva());
         }
 
-        calcularReembolso(reserva);
-
         reserva.setEstadoReserva(EstadoReserva.CANCELADA);
         reservaRepository.save(reserva);
 
+        // El evento lleva cuánto se devuelve; MS-Pagos lo aplica solo si la reserva estaba pagada
+        ReservaEventoDTO evento = toReservaEventoDTO(reserva);
+        evento.setMontoReembolso(calcularReembolso(reserva));
+        evento.setMotivo(motivo);
         try {
-            rabbitTemplate.convertAndSend(AppConfig.RESERVAS_EXCHANGE, AppConfig.ROUTING_RESERVA_CANCELADA,
-                    toReservaEventoDTO(reserva));
+            rabbitTemplate.convertAndSend(AppConfig.RESERVAS_EXCHANGE, AppConfig.ROUTING_RESERVA_CANCELADA, evento);
             log.info("[RabbitMQ] Evento reserva.cancelada publicado para Reserva ID: {}", reserva.getIdReserva());
         } catch (Exception ex) {
-            // La cancelación ya quedó guardada: si RabbitMQ no está, solo se registra
-            log.warn("[RabbitMQ] No se pudo publicar reserva.cancelada para Reserva ID: {}. Motivo: {}",
+            // La cancelación ya quedó guardada: sin RabbitMQ se avisa a MS-Pagos por Feign
+            log.warn("[RabbitMQ] No se pudo publicar reserva.cancelada para Reserva ID: {}; se avisa por Feign a MS-Pagos. Motivo: {}",
                     reserva.getIdReserva(), ex.getMessage());
+            try {
+                pagosClient.cancelarPago(reserva.getIdReserva(), evento);
+            } catch (Exception feignEx) {
+                log.error("[Feign] No se pudo cancelar el pago de la Reserva ID: {}. Motivo: {}",
+                        reserva.getIdReserva(), feignEx.getMessage());
+            }
         }
 
         return toResponse(reserva);
@@ -345,15 +353,12 @@ public class ReservaService {
             throw new RecursoNoEncontradoException("Inquilino no encontrado con ID: " + reserva.getIdInquilino());
         }
 
-        String contenido = String.format(
-                "Estimado/a %s, su reserva #%d ha sido confirmada. " +
-                        "Fecha inicio: %s | Fecha fin: %s | Monto total: $%.2f. " +
-                        "Gracias por confiar en HomeRentSolution.",
-                inquilino.getNombre(), reserva.getIdReserva(),
-                reserva.getFechaInicio().toLocalDate(),
-                reserva.getFechaFin().toLocalDate(),
-                reserva.getMontoTotal()
-        );
+        // MS-Mensajería acepta mensajes de 3 a 100 caracteres: este queda en unos 70
+        DateTimeFormatter formato = DateTimeFormatter.ofPattern("dd-MM-yyyy");
+        String contenido = String.format("Tu reserva N° %d está confirmada: del %s al %s. ¡Te esperamos!",
+                reserva.getIdReserva(),
+                reserva.getFechaInicio().format(formato),
+                reserva.getFechaFin().format(formato));
 
         MensajeriaDTO mensajeDTO = new MensajeriaDTO();
         mensajeDTO.setFecha(LocalDateTime.now());
