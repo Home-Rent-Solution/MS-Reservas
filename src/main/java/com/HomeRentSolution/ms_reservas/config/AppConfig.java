@@ -20,24 +20,20 @@ public class AppConfig {
         );
     }
 
-    // --- Exchange propio de Reserva (queda para eventos que no son pagos/limpieza,
-    //     p.ej. reserva.finalizada, útil para mensajería/comentarios a futuro) ---
+    // --- Exchange propio de Reserva: aquí se publican TODOS sus eventos.
+    //     Cada servicio interesado conecta su propia cola (MS-Pagos y MS-Limpieza escuchan
+    //     reserva.creada y reserva.cancelada), así un mismo evento llega a todos. ---
     public static final String RESERVAS_EXCHANGE = "reservas.exchange";
+    public static final String ROUTING_RESERVA_CREADA = "reserva.creada";
+    public static final String ROUTING_RESERVA_CANCELADA = "reserva.cancelada";
     public static final String ROUTING_FINALIZADA = "reserva.finalizada";
 
-    // --- Exchange de PAGOS (no es propiedad de Reserva, solo lo referenciamos) ---
+    // --- Exchange de PAGOS: Reserva escucha aquí pago.creado y pago.eliminado ---
     public static final String PAGOS_EXCHANGE = "pagos.exchange";
-    public static final String ROUTING_RESERVA_CREADA_PAGOS = "reserva.creada";
-    public static final String ROUTING_RESERVA_CANCELADA_PAGOS = "reserva.cancelada";
     public static final String QUEUE_PAGO_CREADO = "reservas.pago-creado.queue";
     public static final String QUEUE_PAGO_ELIMINADO = "reservas.pago-eliminado.queue";
     public static final String ROUTING_PAGO_CREADO = "pago.creado";
     public static final String ROUTING_PAGO_ELIMINADO = "pago.eliminado";
-
-    // --- Exchange de LIMPIEZA (no es propiedad de Reserva, solo lo referenciamos) ---
-    public static final String LIMPIEZAS_EXCHANGE = "limpiezas.exchange";
-    public static final String ROUTING_RESERVA_CREADA_LIMPIEZA = "reserva.creada";
-    public static final String ROUTING_RESERVA_CANCELADA_LIMPIEZA = "reserva.cancelada";
 
     @Bean
     public TopicExchange reservasExchange() {
@@ -47,11 +43,6 @@ public class AppConfig {
     @Bean
     public TopicExchange pagosExchange() {
         return new TopicExchange(PAGOS_EXCHANGE);
-    }
-
-    @Bean
-    public TopicExchange limpiezasExchange() {
-        return new TopicExchange(LIMPIEZAS_EXCHANGE);
     }
 
     @Bean

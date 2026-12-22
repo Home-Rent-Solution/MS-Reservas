@@ -158,25 +158,19 @@ public class ReservaService {
         reserva.setEstadoReserva(EstadoReserva.PENDIENTE);
         reserva.setFechaReserva(LocalDateTime.now());
         reserva.setFechaLimitesPago(LocalDateTime.now().plusDays(3));
-        reserva.setMontoTotal(BigDecimal.ZERO);
+        // El total se calcula antes de publicar: el evento lo lleva y MS-Pagos lo usa para el pago
+        reserva.setMontoTotal(calcularMontoTotal(reserva));
         reservaRepository.save(reserva);
 
+        ReservaEventoDTO evento = toReservaEventoDTO(reserva);
         try {
-            rabbitTemplate.convertAndSend(AppConfig.PAGOS_EXCHANGE, AppConfig.ROUTING_RESERVA_CREADA_PAGOS,
-                    toReservaEventoDTO(reserva));
-            log.info("[RabbitMQ] Evento reserva.creada publicado a pagos.exchange para Reserva ID: {}", reserva.getIdReserva());
+            // Un solo evento: MS-Pagos y MS-Limpieza tienen cada uno su cola conectada a reservas.exchange
+            rabbitTemplate.convertAndSend(AppConfig.RESERVAS_EXCHANGE, AppConfig.ROUTING_RESERVA_CREADA, evento);
+            log.info("[RabbitMQ] Evento reserva.creada publicado para Reserva ID: {}", reserva.getIdReserva());
         } catch (Exception ex) {
-            log.warn("[RabbitMQ] Falló la publicación a pagos.exchange, usando Feign como respaldo. Motivo: {}", ex.getMessage());
-            generarPago(reserva);
-        }
-
-        try {
-            rabbitTemplate.convertAndSend(AppConfig.LIMPIEZAS_EXCHANGE, AppConfig.ROUTING_RESERVA_CREADA_LIMPIEZA,
-                    toReservaEventoDTO(reserva));
-            log.info("[RabbitMQ] Evento reserva.creada publicado a limpiezas.exchange para Reserva ID: {}", reserva.getIdReserva());
-        } catch (Exception ex) {
-            log.warn("[RabbitMQ] No se pudo notificar a MS-Limpieza de la nueva reserva ID: {}. Motivo: {}",
-                    reserva.getIdReserva(), ex.getMessage());
+            log.warn("[RabbitMQ] No se pudo publicar reserva.creada; se avisa por Feign a MS-Pagos y MS-Limpieza. Motivo: {}",
+                    ex.getMessage());
+            avisarReservaCreadaPorFeign(evento);
         }
 
         return toResponse(reserva);
@@ -227,12 +221,15 @@ public class ReservaService {
         reserva.setEstadoReserva(EstadoReserva.CANCELADA);
         reservaRepository.save(reserva);
 
-        rabbitTemplate.convertAndSend(AppConfig.PAGOS_EXCHANGE, AppConfig.ROUTING_RESERVA_CANCELADA_PAGOS,
-                toReservaEventoDTO(reserva));
-        rabbitTemplate.convertAndSend(AppConfig.LIMPIEZAS_EXCHANGE, AppConfig.ROUTING_RESERVA_CANCELADA_LIMPIEZA,
-                toReservaEventoDTO(reserva));
-
-        log.info("[RabbitMQ] Eventos reserva.cancelada publicados para Reserva ID: {}", reserva.getIdReserva());
+        try {
+            rabbitTemplate.convertAndSend(AppConfig.RESERVAS_EXCHANGE, AppConfig.ROUTING_RESERVA_CANCELADA,
+                    toReservaEventoDTO(reserva));
+            log.info("[RabbitMQ] Evento reserva.cancelada publicado para Reserva ID: {}", reserva.getIdReserva());
+        } catch (Exception ex) {
+            // La cancelación ya quedó guardada: si RabbitMQ no está, solo se registra
+            log.warn("[RabbitMQ] No se pudo publicar reserva.cancelada para Reserva ID: {}. Motivo: {}",
+                    reserva.getIdReserva(), ex.getMessage());
+        }
 
         return toResponse(reserva);
     }
@@ -313,19 +310,33 @@ public class ReservaService {
         return true;
     }
 
-    private void generarPago(Reserva reserva) {
+    // Total = precio por noche × multiplicador de la temporada × noches
+    private BigDecimal calcularMontoTotal(Reserva reserva) {
         PropiedadDTO propiedad = propiedadClient.obtenerPropiedadPorId(reserva.getIdPropiedad());
         PrecioDTO precio = obtenerPrecioAplicable(reserva.getIdPropiedad(), reserva.getFechaInicio());
+        double multiplicador = precio != null ? precio.getMultiplicador() : 1.0;
 
         long numeroDias = ChronoUnit.DAYS.between(reserva.getFechaInicio(), reserva.getFechaFin());
-        BigDecimal montoTotal = propiedad.getPrecio()
-                .multiply(BigDecimal.valueOf(precio.getMultiplicador()))
+        return propiedad.getPrecio()
+                .multiply(BigDecimal.valueOf(multiplicador))
                 .multiply(BigDecimal.valueOf(numeroDias));
+    }
 
-        reserva.setMontoTotal(montoTotal);
-        reservaRepository.save(reserva);
-
-        pagosClient.crearPago(toReservaEventoDTO(reserva));
+    // Respaldo cuando RabbitMQ no está disponible: el mismo aviso, pero llamando a cada servicio.
+    // Si uno falla, la reserva queda creada igual y el otro servicio recibe su aviso.
+    private void avisarReservaCreadaPorFeign(ReservaEventoDTO evento) {
+        try {
+            pagosClient.crearPago(evento);
+        } catch (Exception ex) {
+            log.error("[Feign] MS-Pagos no pudo crear el pago de la Reserva ID: {}. Motivo: {}",
+                    evento.getIdReserva(), ex.getMessage());
+        }
+        try {
+            limpiezaClient.agendarLimpieza(evento);
+        } catch (Exception ex) {
+            log.error("[Feign] MS-Limpieza no pudo agendar la limpieza de la Reserva ID: {}. Motivo: {}",
+                    evento.getIdReserva(), ex.getMessage());
+        }
     }
 
     private void enviarConfirmacion(Reserva reserva) {
@@ -491,4 +502,3 @@ public class ReservaService {
         return dto;
     }
 }
-

@@ -122,14 +122,55 @@ public class ReservaServiceTest {
 
         assertNotNull(resultado);
         verify(reservaRepository, atLeastOnce()).save(any(Reserva.class));
+        // Un solo evento en reservas.exchange, que reciben MS-Pagos y MS-Limpieza
         verify(rabbitTemplate).convertAndSend(
-                eq(AppConfig.PAGOS_EXCHANGE),
-                eq(AppConfig.ROUTING_RESERVA_CREADA_PAGOS),
+                eq(AppConfig.RESERVAS_EXCHANGE),
+                eq(AppConfig.ROUTING_RESERVA_CREADA),
                 any(ReservaEventoDTO.class));
+        verifyNoInteractions(pagosClient, limpiezaClient);
+    }
+
+    @Test
+    void crearReserva_calculaElTotalAntesDePublicarElEvento() {
+        ReservaCrearRequest request = new ReservaCrearRequest();
+        request.setIdPropiedad(10L);
+        request.setIdInquilino(20L);
+        request.setFechaInicio(LocalDate.of(2027, 7, 1));
+        request.setFechaFin(LocalDate.of(2027, 7, 4)); // 3 noches
+        precioDTO.setMultiplicador(1.5);
+
+        when(propiedadClient.obtenerPropiedadPorId(10L)).thenReturn(propiedadDTO);
+        when(precioClient.obtenerPreciosPorPropiedad(10L)).thenReturn(List.of(precioDTO));
+
+        ReservaResponse resultado = reservaService.crearReserva(request);
+
+        // $50.000 × 1,5 × 3 noches
+        assertEquals(0, new BigDecimal("225000").compareTo(resultado.getMontoTotal()));
         verify(rabbitTemplate).convertAndSend(
-                eq(AppConfig.LIMPIEZAS_EXCHANGE),
-                eq(AppConfig.ROUTING_RESERVA_CREADA_LIMPIEZA),
-                any(ReservaEventoDTO.class));
+                eq(AppConfig.RESERVAS_EXCHANGE),
+                eq(AppConfig.ROUTING_RESERVA_CREADA),
+                argThat((ReservaEventoDTO evento) -> new BigDecimal("225000").compareTo(evento.getMontoTotal()) == 0));
+    }
+
+    @Test
+    void crearReserva_sinRabbitMQ_avisaPorFeignAPagosYLimpieza() {
+        ReservaCrearRequest request = new ReservaCrearRequest();
+        request.setIdPropiedad(10L);
+        request.setIdInquilino(20L);
+        request.setFechaInicio(LocalDate.now().plusDays(5));
+        request.setFechaFin(LocalDate.now().plusDays(10));
+
+        when(propiedadClient.obtenerPropiedadPorId(10L)).thenReturn(propiedadDTO);
+        doThrow(new RuntimeException("RabbitMQ no disponible"))
+                .when(rabbitTemplate).convertAndSend(anyString(), anyString(), any(Object.class));
+        doThrow(new RuntimeException("MS-Pagos caído")).when(pagosClient).crearPago(any(ReservaEventoDTO.class));
+
+        ReservaResponse resultado = reservaService.crearReserva(request);
+
+        assertEquals(EstadoReserva.PENDIENTE, resultado.getEstado());
+        verify(pagosClient).crearPago(any(ReservaEventoDTO.class));
+        // aunque MS-Pagos falle, MS-Limpieza recibe igual su aviso
+        verify(limpiezaClient).agendarLimpieza(any(ReservaEventoDTO.class));
     }
 
     // PRUEBA 5: buscar por estado devuelve lista filtrada
@@ -155,13 +196,20 @@ public class ReservaServiceTest {
         verify(reservaRepository, atLeastOnce()).save(any(Reserva.class));
         assertEquals(EstadoReserva.CANCELADA, resultado.getEstado());
         verify(rabbitTemplate).convertAndSend(
-                eq(AppConfig.PAGOS_EXCHANGE),
-                eq(AppConfig.ROUTING_RESERVA_CANCELADA_PAGOS),
+                eq(AppConfig.RESERVAS_EXCHANGE),
+                eq(AppConfig.ROUTING_RESERVA_CANCELADA),
                 any(ReservaEventoDTO.class));
-        verify(rabbitTemplate).convertAndSend(
-                eq(AppConfig.LIMPIEZAS_EXCHANGE),
-                eq(AppConfig.ROUTING_RESERVA_CANCELADA_LIMPIEZA),
-                any(ReservaEventoDTO.class));
+    }
+
+    @Test
+    void cancelarReserva_sinRabbitMQ_igualQuedaCancelada() {
+        when(reservaRepository.findById(1L)).thenReturn(Optional.of(reserva));
+        doThrow(new RuntimeException("RabbitMQ no disponible"))
+                .when(rabbitTemplate).convertAndSend(anyString(), anyString(), any(Object.class));
+
+        ReservaResponse resultado = reservaService.cancelarReserva(1L, "Motivo de prueba");
+
+        assertEquals(EstadoReserva.CANCELADA, resultado.getEstado());
     }
 
     @Test
