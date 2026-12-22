@@ -202,7 +202,7 @@ public class ReservaServiceTest {
     }
 
     @Test
-    void cancelarReserva_sinRabbitMQ_igualQuedaCancelada() {
+    void cancelarReserva_sinRabbitMQ_igualQuedaCanceladaYAvisaAPagosPorFeign() {
         when(reservaRepository.findById(1L)).thenReturn(Optional.of(reserva));
         doThrow(new RuntimeException("RabbitMQ no disponible"))
                 .when(rabbitTemplate).convertAndSend(anyString(), anyString(), any(Object.class));
@@ -210,6 +210,32 @@ public class ReservaServiceTest {
         ReservaResponse resultado = reservaService.cancelarReserva(1L, "Motivo de prueba");
 
         assertEquals(EstadoReserva.CANCELADA, resultado.getEstado());
+        verify(pagosClient).cancelarPago(eq(1L), any(ReservaEventoDTO.class));
+    }
+
+    @Test
+    void cancelarReserva_conMasDe72Horas_elEventoLlevaReembolsoTotal() {
+        // la llegada es en 5 días: se devuelve el 100 %
+        when(reservaRepository.findById(1L)).thenReturn(Optional.of(reserva));
+
+        reservaService.cancelarReserva(1L, "Cambio de planes");
+
+        org.mockito.ArgumentCaptor<ReservaEventoDTO> evento = org.mockito.ArgumentCaptor.forClass(ReservaEventoDTO.class);
+        verify(rabbitTemplate).convertAndSend(eq(AppConfig.RESERVAS_EXCHANGE), eq(AppConfig.ROUTING_RESERVA_CANCELADA), evento.capture());
+        assertEquals(0, new BigDecimal("300000").compareTo(evento.getValue().getMontoReembolso()));
+        assertEquals("Cambio de planes", evento.getValue().getMotivo());
+    }
+
+    @Test
+    void cancelarReserva_aMenosDe24Horas_sinReembolso() {
+        reserva.setFechaInicio(LocalDateTime.now().plusHours(10));
+        when(reservaRepository.findById(1L)).thenReturn(Optional.of(reserva));
+
+        reservaService.cancelarReserva(1L, "Último minuto");
+
+        org.mockito.ArgumentCaptor<ReservaEventoDTO> evento = org.mockito.ArgumentCaptor.forClass(ReservaEventoDTO.class);
+        verify(rabbitTemplate).convertAndSend(eq(AppConfig.RESERVAS_EXCHANGE), eq(AppConfig.ROUTING_RESERVA_CANCELADA), evento.capture());
+        assertEquals(0, BigDecimal.ZERO.compareTo(evento.getValue().getMontoReembolso()));
     }
 
     @Test
@@ -257,7 +283,12 @@ public class ReservaServiceTest {
         assertEquals(EstadoReserva.CONFIRMADA, resultado.getEstado());
         verify(pagosClient).confirmarPago(1L);
         verify(propiedadClient).cambiarEstado(10L);
-        verify(mensajeriaClient).enviarEmail(any());
+        // MS-Mensajería rechaza mensajes de más de 100 caracteres
+        org.mockito.ArgumentCaptor<com.HomeRentSolution.ms_reservas.dto.ms.MensajeriaDTO> mensaje =
+                org.mockito.ArgumentCaptor.forClass(com.HomeRentSolution.ms_reservas.dto.ms.MensajeriaDTO.class);
+        verify(mensajeriaClient).enviarEmail(mensaje.capture());
+        assertTrue(mensaje.getValue().getContenido().startsWith("Tu reserva N° 1 está confirmada"));
+        assertTrue(mensaje.getValue().getContenido().length() <= 100);
     }
 
     @Test
