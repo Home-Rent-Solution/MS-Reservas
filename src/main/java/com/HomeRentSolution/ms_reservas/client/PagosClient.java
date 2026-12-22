@@ -12,4 +12,8 @@ public interface PagosClient {
 
     @PutMapping("/api/v1/pagos/{id}/confirmar")
     void confirmarPago(@PathVariable("id") Long idReserva);
+
+    // Respaldo de reserva.cancelada cuando RabbitMQ no está disponible
+    @PutMapping("/api/v1/pagos/reserva/{id}/cancelar")
+    void cancelarPago(@PathVariable("id") Long idReserva, @RequestBody ReservaEventoDTO evento);
 }
