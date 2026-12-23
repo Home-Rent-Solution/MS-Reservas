@@ -12,6 +12,7 @@ import com.HomeRentSolution.ms_reservas.dto.response.ReservaDetalleResponse;
 import com.HomeRentSolution.ms_reservas.dto.response.ReservaResponse;
 import com.HomeRentSolution.ms_reservas.exception.AccesoDenegadoException;
 import com.HomeRentSolution.ms_reservas.exception.RecursoNoEncontradoException;
+import feign.FeignException;
 import com.HomeRentSolution.ms_reservas.model.EstadoPropiedad;
 import com.HomeRentSolution.ms_reservas.model.EstadoReserva;
 import com.HomeRentSolution.ms_reservas.model.Reserva;
@@ -254,6 +255,7 @@ public class ReservaServiceTest {
     void crearReserva_rechazaPropiedadInexistente() {
         ReservaCrearRequest request = new ReservaCrearRequest();
         request.setIdPropiedad(99L);
+        request.setIdInquilino(20L);
         when(propiedadClient.obtenerPropiedadPorId(99L)).thenReturn(null);
 
         assertThrows(RecursoNoEncontradoException.class, () -> reservaService.crearReserva(request));
@@ -263,10 +265,56 @@ public class ReservaServiceTest {
     void crearReserva_rechazaPropiedadNoDisponible() {
         ReservaCrearRequest request = new ReservaCrearRequest();
         request.setIdPropiedad(10L);
+        request.setIdInquilino(20L);
         propiedadDTO.setDisponible(false);
         when(propiedadClient.obtenerPropiedadPorId(10L)).thenReturn(propiedadDTO);
 
         assertThrows(RuntimeException.class, () -> reservaService.crearReserva(request));
+    }
+
+    @Test
+    void crearReserva_rechazaInquilinoBloqueado() {
+        ReservaCrearRequest request = new ReservaCrearRequest();
+        request.setIdPropiedad(10L);
+        request.setIdInquilino(20L);
+        InquilinoDTO bloqueado = new InquilinoDTO();
+        bloqueado.setIdInquilino(20L);
+        bloqueado.setBloqueado(true);
+        when(inquilinosClient.obtenerInquilinoPorId(20L)).thenReturn(bloqueado);
+
+        AccesoDenegadoException error = assertThrows(AccesoDenegadoException.class,
+                () -> reservaService.crearReserva(request));
+
+        assertTrue(error.getMessage().startsWith("Tu cuenta está bloqueada"));
+        verify(reservaRepository, never()).save(any());
+        verifyNoInteractions(rabbitTemplate, propiedadClient);
+    }
+
+    @Test
+    void crearReserva_sinInquilino_lanzaExcepcionSinGuardar() {
+        ReservaCrearRequest request = new ReservaCrearRequest();
+        request.setIdPropiedad(10L);
+
+        IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
+                () -> reservaService.crearReserva(request));
+
+        assertEquals("La reserva necesita un inquilino (idInquilino)", error.getMessage());
+        verify(reservaRepository, never()).save(any());
+        verifyNoInteractions(inquilinosClient, rabbitTemplate, propiedadClient);
+    }
+
+    @Test
+    void crearReserva_conInquilinoInexistente_respondeNoEncontrado() {
+        ReservaCrearRequest request = new ReservaCrearRequest();
+        request.setIdPropiedad(10L);
+        request.setIdInquilino(99L);
+        when(inquilinosClient.obtenerInquilinoPorId(99L)).thenThrow(FeignException.NotFound.class);
+
+        RecursoNoEncontradoException error = assertThrows(RecursoNoEncontradoException.class,
+                () -> reservaService.crearReserva(request));
+
+        assertEquals("Inquilino no encontrado con ID: 99", error.getMessage());
+        verify(reservaRepository, never()).save(any());
     }
 
     @Test

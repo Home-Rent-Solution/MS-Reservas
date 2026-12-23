@@ -149,6 +149,7 @@ public class ReservaService {
     // ─── CREAR RESERVA ─────────────────────────────────────────────────────────
     public ReservaResponse crearReserva(ReservaCrearRequest request) {
 
+        validarInquilinoNoBloqueado(request.getIdInquilino());
         validarDisponibilidad(request.getIdPropiedad());
 
         Reserva reserva = new Reserva();
@@ -344,6 +345,23 @@ public class ReservaService {
         } catch (Exception ex) {
             log.error("[Feign] MS-Limpieza no pudo agendar la limpieza de la Reserva ID: {}. Motivo: {}",
                     evento.getIdReserva(), ex.getMessage());
+        }
+    }
+
+    // Un inquilino que el administrador bloqueó (MS-Inquilinos) no puede hacer reservas nuevas
+    private void validarInquilinoNoBloqueado(Long idInquilino) {
+        if (idInquilino == null) {
+            throw new IllegalArgumentException("La reserva necesita un inquilino (idInquilino)");
+        }
+        InquilinoDTO inquilino;
+        try {
+            inquilino = inquilinosClient.obtenerInquilinoPorId(idInquilino);
+        } catch (FeignException.NotFound e) {
+            throw new RecursoNoEncontradoException("Inquilino no encontrado con ID: " + idInquilino);
+        }
+        if (inquilino != null && inquilino.isBloqueado()) {
+            throw new AccesoDenegadoException(
+                    "Tu cuenta está bloqueada: no puedes hacer reservas nuevas. Escríbenos desde Contacto.");
         }
     }
 
